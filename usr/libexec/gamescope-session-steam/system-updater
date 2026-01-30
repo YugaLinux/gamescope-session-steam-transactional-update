@@ -1,7 +1,13 @@
 #!/bin/bash
 set -euo pipefail
 
-BRANCH_PATH="/etc/gamescope-session-steam/source.conf"
+if [[ $EUID -ne 0 ]];
+then
+    exec pkexec --disable-internal-agent "$0" "$@"
+fi
+
+BRANCH_SELECT_SCRIPT="/usr/libexec/gamescope-session-steam/system-select-branch"
+BRANCH_TRACKER_PATH="/etc/gamescope-session-steam/system-updater.conf"
 CONF_DIR="/usr/lib/gamescope-session-steam/"
 CUSTOM_CONF_DIR="/etc/gamescope-session-steam/"
 
@@ -163,10 +169,10 @@ run_update() {
     mon_pid=$!
 
     # Wait for the transactional-update command to finish
-    if ! wait $pid; then
-        tu_status=$?
-    else
+    if wait $pid; then
         tu_status=0
+    else
+        tu_status=$?
     fi
 
     # Clean up monitoring
@@ -199,27 +205,34 @@ check_update() {
 }
 
 check_branch() {
-    . "$BRANCH_PATH"
+    local BRANCH
 
-    # Read previous branch (if present) from source.conf
-    local old_branch="${OLD_BRANCH:-}"
+    [ -x "$BRANCH_SELECT_SCRIPT" ] || return
+
+    BRANCH=$("$BRANCH_SELECT_SCRIPT" -c)
+
+    [ -n "$BRANCH" ] || return
+
+    if [[ -f "$BRANCH_TRACKER_PATH" ]]; then
+        . "$BRANCH_TRACKER_PATH"
+    fi
 
     # If no old branch recorded yet, just record current and exit
-    if [[ -z "$old_branch" ]]; then
-        sed -i "s/^OLD_BRANCH=.*/OLD_BRANCH=${BRANCH}/" "$BRANCH_PATH" 2>/dev/null || true
-        grep -q '^OLD_BRANCH=' "$BRANCH_PATH" || echo "OLD_BRANCH=${BRANCH}" >> "$BRANCH_PATH"
+    if [[ -z "$OLD_BRANCH" ]]; then
+        sed -i "s/^OLD_BRANCH=.*/OLD_BRANCH=${BRANCH}/" "$BRANCH_TRACKER_PATH" 2>/dev/null || true
+        grep -q '^OLD_BRANCH=' "$BRANCH_TRACKER_PATH" || echo "OLD_BRANCH=${BRANCH}" >> "$BRANCH_TRACKER_PATH"
         return
     fi
 
     # No change
-    if [[ "$old_branch" == "$BRANCH" ]]; then
+    if [[ "$OLD_BRANCH" == "$BRANCH" ]]; then
         return
     fi
 
     # Map branch -> repo list file
-    local old_conf="${CONF_DIR}${old_branch}.conf"
+    local old_conf="${CONF_DIR}${OLD_BRANCH}.conf"
     local new_conf="${CONF_DIR}${BRANCH}.conf"
-    local custom_old_conf="${CUSTOM_CONF_DIR}${old_branch}.conf"
+    local custom_old_conf="${CUSTOM_CONF_DIR}${OLD_BRANCH}.conf"
     local custom_new_conf="${CUSTOM_CONF_DIR}${BRANCH}.conf"
 
     [ -f "$custom_old_conf" ] && old_conf="$custom_old_conf"
@@ -255,8 +268,8 @@ check_branch() {
     fi
 
     # Persist new OLD_BRANCH
-    sed -i "s/^OLD_BRANCH=.*/OLD_BRANCH=${BRANCH}/" "$BRANCH_PATH" 2>/dev/null || true
-    grep -q '^OLD_BRANCH=' "$BRANCH_PATH" || echo "OLD_BRANCH=${BRANCH}" >> "$BRANCH_PATH"
+    sed -i "s/^OLD_BRANCH=.*/OLD_BRANCH=${BRANCH}/" "$BRANCH_TRACKER_PATH" 2>/dev/null || true
+    grep -q '^OLD_BRANCH=' "$BRANCH_TRACKER_PATH" || echo "OLD_BRANCH=${BRANCH}" >> "$BRANCH_TRACKER_PATH"
 }
 
 main() {
